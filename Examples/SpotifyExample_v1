@@ -1,0 +1,219 @@
+//code bastardized by Mustached_Maniac
+//https://ko-fi.com/mustached_maniac/tip
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Net;
+using System.Net.Http;
+using Newtonsoft.Json;
+
+public class CPHInline
+{
+    private readonly HttpClient _httpClient = new HttpClient();
+    public bool Execute()
+    {
+        string user = args["user"].ToString();
+        string clientId = args["spotifyClientId"].ToString();
+        string clientSecret = args["spotifyClientSecret"].ToString();
+        string redirectUri = "http://127.0.0.1:1400/spotifyAuth/";
+        CPH.SetGlobalVar("spotifyClientId", clientId, true);
+        CPH.SetGlobalVar("spotifyClientSecret", clientSecret, true);
+        CPH.SetGlobalVar("spotifySongsToChat", true, true);
+        CPH.SetGlobalVar("spotifyRequesterName", true, true);
+        try
+        {
+            string authorizationCode = OpenAuthorizationEndpoint(clientId, redirectUri);
+            string accessToken = ExchangeAuthorizationCodeForToken(authorizationCode, clientId, clientSecret, redirectUri);
+            CPH.LogInfo($"Access Token: {accessToken}");
+            CPH.SetGlobalVar("spotifyAccessToken", accessToken, true);
+            
+            List<Device> devices = FetchDevices(accessToken);
+            if (devices.Count > 0)
+            {
+            	string userId = FetchUserProfile(accessToken);
+				CPH.SetGlobalVar("spotifyUserId", userId, true);
+                string deviceName = Environment.MachineName;
+                string deviceId = "device0";
+                foreach (var device in devices)
+                {
+                    if (device.Name == deviceName)
+                    {
+                        deviceId = device.Id;
+                        break;
+                    }
+                }
+
+                SetDefaultDevice(accessToken, deviceId);
+                CPH.LogInfo($"Default device set to: {deviceId}");
+                CPH.SetGlobalVar("spotifyDeviceId", deviceId, true);
+                CPH.SendMessage($"Congratulations, @{user}, your Spotify account is now connected and can be controlled via {deviceName}!");
+                CPH.Wait(3000);
+                CPH.SendMessage("Use !spotifyCommands to see a list of all available commands.");
+                CPH.RunAction("Spotify Auto Runner", false);
+            }
+            else
+            {
+                CPH.LogDebug("No devices found.");
+                CPH.SendMessage("It appears that your Spotify App wasn't open. Please open the desktop app and then run the command again!", true);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            CPH.LogDebug($"Error: {ex.Message}");
+            return false;
+        }
+    }
+
+    private string OpenAuthorizationEndpoint(string clientId, string redirectUri)
+    {
+        string scope = "playlist-read-private playlist-modify-public playlist-modify-private user-read-private user-read-recently-played user-library-modify user-follow-modify user-modify-playback-state user-read-playback-state user-read-currently-playing streaming playlist-modify-private";
+        string authorizationEndpoint = "https://accounts.spotify.com/authorize" + $"?client_id={clientId}" + $"&redirect_uri={Uri.EscapeDataString(redirectUri)}" + "&response_type=code" + $"&scope={Uri.EscapeDataString(scope)}";
+        Process.Start(new ProcessStartInfo(authorizationEndpoint) { UseShellExecute = true });
+        return ExtractAuthorizationCodeFromRedirectUri(redirectUri);
+    }
+
+    private string ExtractAuthorizationCodeFromRedirectUri(string redirectUri)
+    {
+        HttpListener listener = new HttpListener();
+        listener.Prefixes.Add(redirectUri);
+        listener.Start();
+        HttpListenerContext context = listener.GetContext();
+        HttpListenerRequest request = context.Request;
+        string code = request.QueryString["code"];
+        HttpListenerResponse response = context.Response;
+        string responseString = $@"
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <title>Authorization Received</title>
+            <link rel='stylesheet' href='https://fonts.googleapis.com/css?family=Archivo+Black&display=swap'>
+            <style>
+                body {{
+                    text-align: center;
+                    display: flex;
+                    flex-direction: column;
+                    align-items: center;
+                    justify-content: center;
+                    font-family: 'Archivo Black', sans-serif;
+                }}
+                h2, div, p {{
+                    font-family: 'Archivo Black', sans-serif;
+                }}
+            </style>
+        </head>
+        <body>
+            <img src='https://imgproxy.fourthwall.com/5vDUHdDYAwSGAO5wjzLcVPrmRu_R53OsSBgDXIWgP3o/w:320/sm:1/aHR0cHM6Ly9zdG9y/YWdlLmdvb2dsZWFw/aXMuY29tL2Nkbi5m/b3VydGh3YWxsLmNv/bS9zaG9wcy9zaF9i/NmM4MWQ5OS1lYjRh/LTRjMGItOTdhNy02/YzcxOTUwZGIxNzIv/dGhlbWVzL2QwM2I0/MzkzLWU4M2EtNGYw/ZS1hNjM1LWQ1NGVk/NWJmNzk2MC5wbmc.webp' alt='Mustached_Maniac'/>
+            <h2 style='border: 3px solid black; padding: 10px; font-size: 24px; margin-top: 10px;'>Your Access Token has been Granted!</h2>
+            <p style='margin-top: 10px;'>No further action is required, you may close this browser.</p>
+            <img src='https://upload.wikimedia.org/wikipedia/commons/thumb/8/84/Spotify_icon.svg/232px-Spotify_icon.svg.png' alt='Spotify Logo'/>
+        </body>
+        </html>";
+        byte[] buffer = System.Text.Encoding.UTF8.GetBytes(responseString);
+        response.ContentLength64 = buffer.Length;
+        System.IO.Stream output = response.OutputStream;
+        output.Write(buffer, 0, buffer.Length);
+        output.Close();
+        listener.Stop();
+        return code;
+    }
+
+    private string ExchangeAuthorizationCodeForToken(string authorizationCode, string clientId, string clientSecret, string redirectUri)
+    {
+        var requestData = new FormUrlEncodedContent(new[] { new KeyValuePair<string, string>("grant_type", "authorization_code"), new KeyValuePair<string, string>("code", authorizationCode), new KeyValuePair<string, string>("redirect_uri", redirectUri), new KeyValuePair<string, string>("client_id", clientId), new KeyValuePair<string, string>("client_secret", clientSecret) });
+        HttpResponseMessage response = _httpClient.PostAsync("https://accounts.spotify.com/api/token", requestData).Result;
+        string responseContent = response.Content.ReadAsStringAsync().Result;
+        if (response.IsSuccessStatusCode)
+        {
+            TokenResponse responseData = JsonConvert.DeserializeObject<TokenResponse>(responseContent);
+            string accessToken = responseData.access_token;
+            string tokenType = responseData.token_type;
+            string scope = responseData.scope;
+            int expiresIn = responseData.expires_in;
+            DateTime expirationTime = DateTime.Now.AddSeconds(expiresIn);
+            string formattedExpirationTime = expirationTime.ToString("MM/dd/yy - HH:mm");
+            CPH.SetGlobalVar("spotifyTokenExpires", formattedExpirationTime, true);
+            string refreshToken = responseData.refresh_token;
+            CPH.SetGlobalVar("spotifyRefreshToken", refreshToken, true);
+            return accessToken;
+        }
+        else
+        {
+            CPH.LogDebug($"Failed to exchange authorization code for token: {responseContent}");
+            throw new Exception($"Failed to exchange authorization code for token: {responseContent}");
+        }
+    }
+
+    private class TokenResponse
+    {
+        public string access_token { get; set; }
+        public string token_type { get; set; }
+        public string scope { get; set; }
+        public int expires_in { get; set; }
+        public string refresh_token { get; set; }
+    }
+
+    private List<Device> FetchDevices(string accessToken)
+    {
+        string url = "https://api.spotify.com/v1/me/player/devices";
+        _httpClient.DefaultRequestHeaders.Add("Authorization", $"Bearer {accessToken}");
+        var response = _httpClient.GetAsync(url).Result;
+        var responseContent = response.Content.ReadAsStringAsync().Result;
+        var devicesData = JsonConvert.DeserializeObject<DeviceData>(responseContent);
+        List<Device> devices = devicesData.Devices;
+        return devices;
+    }
+
+    private void SetDefaultDevice(string accessToken, string deviceId)
+    {
+        string url = "https://api.spotify.com/v1/me/player";
+        _httpClient.DefaultRequestHeaders.Clear();
+        _httpClient.DefaultRequestHeaders.Add("Authorization", $"Bearer {accessToken}");
+        var deviceIds = new
+        {
+            device_ids = new string[]
+            {
+                deviceId
+            }
+        };
+        var json = JsonConvert.SerializeObject(deviceIds);
+        var content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+        var response = _httpClient.PutAsync(url, content).Result;
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new Exception($"Failed to set default device: {response.Content.ReadAsStringAsync().Result}");
+            CPH.LogDebug($"Failed to set default device: {response.Content.ReadAsStringAsync().Result}");
+        }
+    }
+
+    private string FetchUserProfile(string accessToken)
+    {
+        string url = "https://api.spotify.com/v1/me";
+          _httpClient.DefaultRequestHeaders.Remove("Authorization");
+        _httpClient.DefaultRequestHeaders.Add("Authorization", $"Bearer {accessToken}");
+        var response = _httpClient.GetAsync(url).Result;
+        var responseContent = response.Content.ReadAsStringAsync().Result;
+        var userProfile = JsonConvert.DeserializeObject<UserProfile>(responseContent);
+        return userProfile.Id;
+    }
+
+    private class UserProfile
+    {
+        public string Id { get; set; }
+    }
+
+    private class Device
+    {
+        public string Id { get; set; }
+        public bool IsActive { get; set; }
+        public string Name { get; set; }
+        public string Type { get; set; }
+    }
+
+    private class DeviceData
+    {
+        public List<Device> Devices { get; set; }
+    }
+}//code bastardized by Mustached_Maniac
+//https://ko-fi.com/mustached_maniac/tip
