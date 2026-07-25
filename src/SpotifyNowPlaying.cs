@@ -15,8 +15,6 @@ public class CPHInline
     private const int MaxPollMs = 5000;
 
     private HttpClient _http;
-    private string _clientId;
-    private string _clientSecret;
     private string _accessToken;
     private DateTime _tokenExpiresUtc;
     private string _lastTrackUri;
@@ -28,9 +26,9 @@ public class CPHInline
         _http = new HttpClient();
         _http.Timeout = TimeSpan.FromSeconds(15);
 
-        _clientId = CPH.GetGlobalVar<string>("spotifyClientId", true);
-        _clientSecret = CPH.GetGlobalVar<string>("spotifyClientSecret", true);
-
+        // Credentials are deliberately NOT cached here. Init() runs at
+        // Streamer.bot startup, which can be before setup has ever stored
+        // them -- caching would pin nulls for the life of the instance.
         _accessToken = null;
         _tokenExpiresUtc = DateTime.MinValue;
         _lastTrackUri = null;
@@ -58,7 +56,7 @@ public class CPHInline
 
                 if (now != null && now.HasTrack)
                 {
-                    CPH.SetGlobalVar("spotifyCurrentSong", now.Display, false);
+                    CPH.SetGlobalVar("gsCurrentSong", now.Display, false);
 
                     if (now.Uri != _lastTrackUri)
                     {
@@ -79,7 +77,7 @@ public class CPHInline
                 }
                 else if (now != null)
                 {
-                    CPH.SetGlobalVar("spotifyCurrentSong", "", false);
+                    CPH.SetGlobalVar("gsCurrentSong", "", false);
                     _lastTrackUri = null;
                     firstPoll = false;
                 }
@@ -236,11 +234,13 @@ public class CPHInline
 
     private bool RefreshAccessToken()
     {
-        string refreshToken = CPH.GetGlobalVar<string>("spotifyRefreshToken", true);
+        string refreshToken = CPH.GetGlobalVar<string>("gsRefreshToken", true);
+        string clientId = CPH.GetGlobalVar<string>("gsClientId", true);
+        string clientSecret = CPH.GetGlobalVar<string>("gsClientSecret", true);
 
         if (string.IsNullOrEmpty(refreshToken)
-            || string.IsNullOrEmpty(_clientId)
-            || string.IsNullOrEmpty(_clientSecret))
+            || string.IsNullOrEmpty(clientId)
+            || string.IsNullOrEmpty(clientSecret))
         {
             LogOnce("[Spotify] Missing credentials. Run the Spotify Setup action first.");
             return false;
@@ -254,7 +254,7 @@ public class CPHInline
 
         HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, TokenUrl);
         request.Headers.Authorization = new AuthenticationHeaderValue("Basic",
-            Convert.ToBase64String(Encoding.UTF8.GetBytes(_clientId + ":" + _clientSecret)));
+            Convert.ToBase64String(Encoding.UTF8.GetBytes(clientId + ":" + clientSecret)));
         request.Content = form;
 
         HttpResponseMessage response = _http.SendAsync(request).Result;
@@ -276,7 +276,7 @@ public class CPHInline
         string rotated = (string)json["refresh_token"];
         if (!string.IsNullOrEmpty(rotated))
         {
-            CPH.SetGlobalVar("spotifyRefreshToken", rotated, true);
+            CPH.SetGlobalVar("gsRefreshToken", rotated, true);
             CPH.LogInfo("[Spotify] Refresh token rotated and stored.");
         }
 

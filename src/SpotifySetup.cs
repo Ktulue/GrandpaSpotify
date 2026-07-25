@@ -50,8 +50,11 @@ public class CPHInline
                 return false;
             }
 
-            CPH.SetGlobalVar("spotifyClientId", clientId, true);
-            CPH.SetGlobalVar("spotifyClientSecret", clientSecret, true);
+            // "gs" prefix (Grandpa Spotify). Deliberately NOT the plain
+            // spotify* names -- the Mustached_Maniac suite claims those and
+            // may still be installed alongside this.
+            CPH.SetGlobalVar("gsClientId", clientId, true);
+            CPH.SetGlobalVar("gsClientSecret", clientSecret, true);
             CPH.LogInfo("[Spotify Setup] Authorization complete. Refresh token stored.");
             return true;
         }
@@ -183,7 +186,7 @@ public class CPHInline
             return false;
         }
 
-        CPH.SetGlobalVar("spotifyRefreshToken", token.refresh_token, true);
+        CPH.SetGlobalVar("gsRefreshToken", token.refresh_token, true);
         return true;
     }
 
