@@ -1,0 +1,333 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using Newtonsoft.Json.Linq;
+
+public class CPHInline
+{
+    private const string Endpoint = "https://api.spotify.com/v1/me/player/currently-playing";
+    private const string TokenUrl = "https://accounts.spotify.com/api/token";
+    private const int MinPollMs = 3000;
+    private const int MaxPollMs = 5000;
+
+    private HttpClient _http;
+    private string _clientId;
+    private string _clientSecret;
+    private string _accessToken;
+    private DateTime _tokenExpiresUtc;
+    private string _lastTrackUri;
+    private string _lastErrorLogged;
+    private volatile bool _running;
+
+    public void Init()
+    {
+        _http = new HttpClient();
+        _http.Timeout = TimeSpan.FromSeconds(15);
+
+        _clientId = CPH.GetGlobalVar<string>("spotifyClientId", true);
+        _clientSecret = CPH.GetGlobalVar<string>("spotifyClientSecret", true);
+
+        _accessToken = null;
+        _tokenExpiresUtc = DateTime.MinValue;
+        _lastTrackUri = null;
+        _lastErrorLogged = null;
+        _running = true;
+    }
+
+    public void Dispose()
+    {
+        _running = false;
+    }
+
+    public bool Execute()
+    {
+        CPH.LogInfo("[Spotify] Poller started.");
+        bool firstPoll = true;
+
+        while (_running)
+        {
+            int sleepMs = MaxPollMs;
+
+            try
+            {
+                NowPlaying now = FetchNowPlaying();
+
+                if (now != null && now.HasTrack)
+                {
+                    CPH.SetGlobalVar("spotifyCurrentSong", now.Display, false);
+
+                    if (now.Uri != _lastTrackUri)
+                    {
+                        if (firstPoll)
+                        {
+                            CPH.LogInfo("[Spotify] Seeded with " + now.Display + " (not announced).");
+                        }
+                        else
+                        {
+                            CPH.SendMessage("Now playing: " + now.Display);
+                        }
+
+                        _lastTrackUri = now.Uri;
+                    }
+
+                    sleepMs = Clamp(now.RemainingMs + 1000, MinPollMs, MaxPollMs);
+                    firstPoll = false;
+                }
+                else if (now != null)
+                {
+                    CPH.SetGlobalVar("spotifyCurrentSong", "", false);
+                    _lastTrackUri = null;
+                    firstPoll = false;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogOnce("[Spotify] Poll error: " + ex.Message);
+            }
+
+            CPH.LogDebug("[Spotify] Next poll in " + sleepMs + "ms.");
+            CPH.Wait(sleepMs);
+        }
+
+        CPH.LogInfo("[Spotify] Poller stopped.");
+        return true;
+    }
+
+    public bool CurrentSong()
+    {
+        try
+        {
+            NowPlaying now = FetchNowPlaying();
+
+            if (now != null && now.HasTrack)
+            {
+                CPH.SetArgument("currentSongDisplay", now.Display);
+                CPH.SetArgument("spotifyHasTrack", true);
+            }
+            else
+            {
+                CPH.SetArgument("currentSongDisplay", "Nothing is playing right now.");
+                CPH.SetArgument("spotifyHasTrack", false);
+            }
+        }
+        catch (Exception ex)
+        {
+            CPH.LogError("[Spotify] !song failed: " + ex.Message);
+            CPH.SetArgument("currentSongDisplay", "Nothing is playing right now.");
+            CPH.SetArgument("spotifyHasTrack", false);
+        }
+
+        // Always true. Returning false halts every remaining sub-action,
+        // which would suppress the Send Message that reports the empty case.
+        return true;
+    }
+
+    private NowPlaying FetchNowPlaying()
+    {
+        if (!EnsureValidToken())
+        {
+            return null;
+        }
+
+        HttpResponseMessage response = Get(Endpoint);
+
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            if (!RefreshAccessToken())
+            {
+                return null;
+            }
+
+            response = Get(Endpoint);
+
+            if (response.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                LogOnce("[Spotify] Still unauthorized after refresh. Re-run the Spotify Setup action.");
+                return null;
+            }
+        }
+
+        if ((int)response.StatusCode == 429)
+        {
+            int retryAfter = 5;
+            if (response.Headers.RetryAfter != null && response.Headers.RetryAfter.Delta.HasValue)
+            {
+                retryAfter = (int)response.Headers.RetryAfter.Delta.Value.TotalSeconds;
+            }
+
+            LogOnce("[Spotify] Rate limited. Waiting " + retryAfter + "s.");
+            CPH.Wait(Math.Max(1, retryAfter) * 1000);
+            return null;
+        }
+
+        if (response.StatusCode == HttpStatusCode.NoContent)
+        {
+            return new NowPlaying();
+        }
+
+        if (!response.IsSuccessStatusCode)
+        {
+            LogOnce("[Spotify] HTTP " + (int)response.StatusCode + " from currently-playing.");
+            return null;
+        }
+
+        string body = response.Content.ReadAsStringAsync().Result;
+        if (string.IsNullOrWhiteSpace(body))
+        {
+            return new NowPlaying();
+        }
+
+        JObject json = JObject.Parse(body);
+        JToken item = json["item"];
+
+        if (item == null || item.Type == JTokenType.Null)
+        {
+            return new NowPlaying();
+        }
+
+        NowPlaying result = new NowPlaying();
+        result.HasTrack = true;
+        result.Uri = (string)item["uri"];
+        result.Name = (string)item["name"];
+        result.IsPlaying = json["is_playing"] != null && (bool)json["is_playing"];
+        result.DurationMs = item["duration_ms"] != null ? (int)item["duration_ms"] : 0;
+        result.ProgressMs = json["progress_ms"] != null
+            && json["progress_ms"].Type != JTokenType.Null
+            ? (int)json["progress_ms"]
+            : 0;
+
+        JToken artists = item["artists"];
+        if (artists != null)
+        {
+            result.Artists = string.Join(", ", artists
+                .Select(a => (string)a["name"])
+                .Where(n => !string.IsNullOrEmpty(n)));
+        }
+
+        if (string.IsNullOrEmpty(result.Artists))
+        {
+            result.Artists = "Unknown Artist";
+        }
+
+        _lastErrorLogged = null;
+        return result;
+    }
+
+    private HttpResponseMessage Get(string url)
+    {
+        HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _accessToken);
+        return _http.SendAsync(request).Result;
+    }
+
+    private bool EnsureValidToken()
+    {
+        if (!string.IsNullOrEmpty(_accessToken) && DateTime.UtcNow < _tokenExpiresUtc.AddSeconds(-60))
+        {
+            return true;
+        }
+
+        return RefreshAccessToken();
+    }
+
+    private bool RefreshAccessToken()
+    {
+        string refreshToken = CPH.GetGlobalVar<string>("spotifyRefreshToken", true);
+
+        if (string.IsNullOrEmpty(refreshToken)
+            || string.IsNullOrEmpty(_clientId)
+            || string.IsNullOrEmpty(_clientSecret))
+        {
+            LogOnce("[Spotify] Missing credentials. Run the Spotify Setup action first.");
+            return false;
+        }
+
+        FormUrlEncodedContent form = new FormUrlEncodedContent(new[]
+        {
+            new KeyValuePair<string, string>("grant_type", "refresh_token"),
+            new KeyValuePair<string, string>("refresh_token", refreshToken)
+        });
+
+        HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, TokenUrl);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Basic",
+            Convert.ToBase64String(Encoding.UTF8.GetBytes(_clientId + ":" + _clientSecret)));
+        request.Content = form;
+
+        HttpResponseMessage response = _http.SendAsync(request).Result;
+        string content = response.Content.ReadAsStringAsync().Result;
+
+        if (!response.IsSuccessStatusCode)
+        {
+            LogOnce("[Spotify] Refresh failed (" + (int)response.StatusCode
+                + "). Re-run the Spotify Setup action. " + content);
+            return false;
+        }
+
+        JObject json = JObject.Parse(content);
+        _accessToken = (string)json["access_token"];
+
+        int expiresIn = json["expires_in"] != null ? (int)json["expires_in"] : 3600;
+        _tokenExpiresUtc = DateTime.UtcNow.AddSeconds(expiresIn);
+
+        string rotated = (string)json["refresh_token"];
+        if (!string.IsNullOrEmpty(rotated))
+        {
+            CPH.SetGlobalVar("spotifyRefreshToken", rotated, true);
+            CPH.LogInfo("[Spotify] Refresh token rotated and stored.");
+        }
+
+        _lastErrorLogged = null;
+        return !string.IsNullOrEmpty(_accessToken);
+    }
+
+    private void LogOnce(string message)
+    {
+        if (message == _lastErrorLogged)
+        {
+            return;
+        }
+
+        _lastErrorLogged = message;
+        CPH.LogWarn(message);
+    }
+
+    private static int Clamp(int value, int min, int max)
+    {
+        if (value < min)
+        {
+            return min;
+        }
+
+        if (value > max)
+        {
+            return max;
+        }
+
+        return value;
+    }
+
+    private class NowPlaying
+    {
+        public bool HasTrack;
+        public bool IsPlaying;
+        public string Uri;
+        public string Name;
+        public string Artists;
+        public int ProgressMs;
+        public int DurationMs;
+
+        public int RemainingMs
+        {
+            get { return Math.Max(0, DurationMs - ProgressMs); }
+        }
+
+        public string Display
+        {
+            get { return "'" + Name + "' by " + Artists; }
+        }
+    }
+}
