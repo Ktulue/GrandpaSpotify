@@ -34,11 +34,22 @@ public class CPHInline
         _lastTrackUri = null;
         _lastErrorLogged = null;
         _running = true;
+
+        // Diagnostic read only -- deliberately not stored in a field, so the
+        // credential-caching bug above cannot creep back in. Makes it visible
+        // both that Init ran and whether setup has been completed yet.
+        bool haveCredentials =
+            !string.IsNullOrEmpty(CPH.GetGlobalVar<string>("gsRefreshToken", true))
+            && !string.IsNullOrEmpty(CPH.GetGlobalVar<string>("gsClientId", true))
+            && !string.IsNullOrEmpty(CPH.GetGlobalVar<string>("gsClientSecret", true));
+
+        CPH.LogInfo("[Spotify] Init complete. Setup credentials present: " + haveCredentials);
     }
 
     public void Dispose()
     {
         _running = false;
+        CPH.LogInfo("[Spotify] Dispose called. Existing poller flagged to stop.");
     }
 
     public bool Execute()
