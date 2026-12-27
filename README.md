@@ -13,25 +13,19 @@ starts by itself on launch, track changes reach chat and OBS, and `!song` answer
 
 ## Why this exists
 
-This replaces two earlier community integrations, kept in [`Examples/`](Examples/)
-as reference material:
+This replaces the Spotify integration for Streamer.bot by
+[Mustached_Maniac](https://ko-fi.com/mustached_maniac), which this project
+learned a lot from. Its v1 covered far more than a song title (song requests,
+playlists, volume and queue control) and stopped working after Spotify's 2025–26
+API changes; v2 depends on a separately downloaded DLL.
 
-| File | What it is |
-| --- | --- |
-| `SpotifyExample_v1` | One-time OAuth setup action |
-| `SpotifyAutoRunner_v1` | Polling engine: 1s interval, 15+ globals |
-| `SpotifyControls_v1` | 1,217 lines of song requests, playlists, volume, queue |
-| `SpotifyExample_v2` | Reflection shim over a closed-source DLL |
-| `StreamerBotBaseExample` | Empty `CPHInline` skeleton |
+Grandpa Spotify is a from-scratch rewrite that only displays the current track,
+and it handles the cases that made a long-running poller fragile: Spotify being
+closed, access tokens expiring, and the `204 No Content` that Spotify returns
+when nothing is playing.
 
-Both do far more than displaying a song title requires, and both stopped working.
-The v1 polling loop exits permanently the moment Spotify closes, never recovers
-from an expired access token, and throws on the `204 No Content` that Spotify
-returns when nothing is playing. v2 depends on `MustachedManiacUI.dll`, which has
-to be downloaded separately.
-
-These files are third-party work by Mustached_Maniac, retained here for reference
-only.
+No code from that integration is included here; its author does not permit
+redistribution.
 
 ## Requirements
 
