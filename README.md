@@ -149,6 +149,10 @@ Streamer.bot log (`logs/log_YYYYMMDD.log` in the Streamer.bot folder) on that.
 | `Could not bind http://127.0.0.1:8975/callback/` | Something else holds port 8975. |
 | `Could not write OBS file` | The folder for the OBS file is not writable; check the path in the `Poller started.` line. |
 
+## License
+
+[MIT](LICENSE)
+
 ---
 
 ## Support
