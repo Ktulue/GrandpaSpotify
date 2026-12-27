@@ -45,6 +45,26 @@ All checks passed on Streamer.bot 1.0.4 and OBS 32.2.2:
   by reflection, not guessed: `StreamerbotStarted = 706`, `CommandTriggered = 401`,
   `ExecuteCode = 99999`, `ExecuteMethod = 99998`.
 - **README** now documents setup, OBS, the stored globals and troubleshooting.
+- **Cross-model review fixes**: refresh serialized under a lock, log dedupe no
+  longer reset by unrelated successes, and setup no longer logs a token body.
+
+## Shutdown deadlock, found while reloading the fixes
+
+Closing Streamer.bot hung indefinitely; the process had to be killed. The log
+showed queues and services shut down, then the poller still polling every 5s,
+and `Dispose called` never appeared.
+
+Cause: the poller looped inside `Execute()`, so its action never finished. On
+exit Streamer.bot waits for running actions before disposing code instances, but
+`Dispose()` was the only thing that ended the loop. The July design chose the
+`Execute()` loop over a timer on debuggability grounds; it was never exercised
+against a shutdown, because the code had never run before today.
+
+Fix: `Execute()` starts a one-shot `System.Threading.Timer` that re-arms itself
+after each poll with the same clamped interval, then returns. `Dispose()` stops
+the timer. A harness run against a stub `CPH` confirmed that `Execute()` returns
+in 0 ms, a second call is ignored, polls repeat, and nothing polls after
+`Dispose()`.
 
 ## Not done
 

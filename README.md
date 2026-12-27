@@ -72,8 +72,9 @@ The Name is required. Without it the code block does not appear in the Execute
 C# Method dropdown below. Precompile makes `Init()` run at startup, which logs
 whether setup has been completed.
 
-Do **not** give this action a chat command trigger. Its `Execute()` is a loop
-that runs until Streamer.bot shuts down, and each trigger would start another one.
+`Execute()` starts a background poll timer and returns at once, so the action
+finishes immediately and never holds up shutdown. Running it again while the
+timer is active does nothing beyond logging `Poller already running.`
 
 **`_SpotifySongCommand_`**, trigger: Twitch command `!song`:
 

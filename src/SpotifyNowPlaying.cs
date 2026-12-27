@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Threading;
 using Newtonsoft.Json.Linq;
 
 public class CPHInline
@@ -20,11 +21,17 @@ public class CPHInline
     // restarts and websocket drops without the poller knowing about OBS.
     private const string ObsNowPlayingPath = @"F:\W10_DESKTOP\Twitch Streams\Spotify\NowPlaying.txt";
 
-    // Execute() and CurrentSong() run on the same instance from different
-    // threads. Serializing refreshes stops both spending the same refresh
-    // token at once, which could persist a stale one if Spotify rotates it.
+    // The poll timer and CurrentSong() run on the same instance from
+    // different threads. Serializing refreshes stops both spending the same
+    // refresh token at once, which could persist a stale one if Spotify
+    // rotates it.
     private readonly object _tokenLock = new object();
 
+    // Guards _pollTimer against Dispose() racing a poll that is re-arming it.
+    private readonly object _pollLock = new object();
+
+    private Timer _pollTimer;
+    private bool _isFirstPoll;
     private HttpClient _http;
     private string _lastObsText;
     private string _lastObsErrorLogged;
@@ -63,66 +70,104 @@ public class CPHInline
     public void Dispose()
     {
         _running = false;
-        CPH.LogInfo("[Spotify] Dispose called. Existing poller flagged to stop.");
-    }
 
-    public bool Execute()
-    {
-        CPH.LogInfo("[Spotify] Poller started.");
-        bool firstPoll = true;
-
-        while (_running)
+        lock (_pollLock)
         {
-            int sleepMs = MaxPollMs;
-
-            try
+            if (_pollTimer != null)
             {
-                NowPlaying now = FetchNowPlaying();
-
-                if (now != null && now.HasTrack)
-                {
-                    CPH.SetGlobalVar("gsCurrentSong", now.Display, false);
-                    WriteObsText(now.Display);
-
-                    if (now.Uri != _lastTrackUri)
-                    {
-                        if (firstPoll)
-                        {
-                            CPH.LogInfo("[Spotify] Seeded with " + now.Display + " (not announced).");
-                        }
-                        else
-                        {
-                            CPH.SendMessage("Now playing: " + now.Display);
-                        }
-
-                        _lastTrackUri = now.Uri;
-                    }
-
-                    sleepMs = Clamp(now.RemainingMs + 1000, MinPollMs, MaxPollMs);
-                    firstPoll = false;
-                }
-                else if (now != null)
-                {
-                    CPH.SetGlobalVar("gsCurrentSong", "", false);
-                    WriteObsText("");
-                    _lastTrackUri = null;
-                    firstPoll = false;
-                }
+                _pollTimer.Dispose();
+                _pollTimer = null;
             }
-            catch (Exception ex)
-            {
-                LogOnce("[Spotify] Poll error: " + ex.Message);
-            }
-
-            CPH.LogDebug("[Spotify] Next poll in " + sleepMs + "ms.");
-            CPH.Wait(sleepMs);
         }
 
         // A stopped poller can no longer keep the overlay honest, so blank it
         // rather than leave a finished track on screen.
         WriteObsText("");
         CPH.LogInfo("[Spotify] Poller stopped.");
+    }
+
+    // Starts polling and returns at once. An earlier version looped inside
+    // Execute(), which kept its action running forever: on exit Streamer.bot
+    // waited for that action before calling Dispose(), Dispose() was the only
+    // thing that ended the loop, and shutdown hung until the process was killed.
+    public bool Execute()
+    {
+        lock (_pollLock)
+        {
+            if (_pollTimer != null)
+            {
+                CPH.LogInfo("[Spotify] Poller already running.");
+                return true;
+            }
+
+            _isFirstPoll = true;
+            _pollTimer = new Timer(PollOnce, null, 0, Timeout.Infinite);
+        }
+
+        CPH.LogInfo("[Spotify] Poller started.");
         return true;
+    }
+
+    // One-shot timer, re-armed at the end of each poll, so polls never
+    // overlap however long a request takes.
+    private void PollOnce(object timerState)
+    {
+        if (!_running)
+        {
+            return;
+        }
+
+        int sleepMs = MaxPollMs;
+
+        try
+        {
+            NowPlaying now = FetchNowPlaying();
+
+            if (now != null && now.HasTrack)
+            {
+                CPH.SetGlobalVar("gsCurrentSong", now.Display, false);
+                WriteObsText(now.Display);
+
+                if (now.Uri != _lastTrackUri)
+                {
+                    if (_isFirstPoll)
+                    {
+                        CPH.LogInfo("[Spotify] Seeded with " + now.Display + " (not announced).");
+                    }
+                    else
+                    {
+                        CPH.SendMessage("Now playing: " + now.Display);
+                    }
+
+                    _lastTrackUri = now.Uri;
+                }
+
+                sleepMs = Clamp(now.RemainingMs + 1000, MinPollMs, MaxPollMs);
+                _isFirstPoll = false;
+            }
+            else if (now != null)
+            {
+                CPH.SetGlobalVar("gsCurrentSong", "", false);
+                WriteObsText("");
+                _lastTrackUri = null;
+                _isFirstPoll = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            // Deliberately broad: an exception escaping a timer callback
+            // terminates the whole Streamer.bot process.
+            LogOnce("[Spotify] Poll error: " + ex.Message);
+        }
+
+        lock (_pollLock)
+        {
+            if (_running && _pollTimer != null)
+            {
+                CPH.LogDebug("[Spotify] Next poll in " + sleepMs + "ms.");
+                _pollTimer.Change(sleepMs, Timeout.Infinite);
+            }
+        }
     }
 
     private void WriteObsText(string text)
