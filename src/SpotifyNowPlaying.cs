@@ -19,7 +19,11 @@ public class CPHInline
     // Read by an OBS Text (GDI+) source with "Read from file" enabled.
     // A file rather than the OBS websocket so the display survives OBS
     // restarts and websocket drops without the poller knowing about OBS.
-    private const string ObsNowPlayingPath = @"F:\W10_DESKTOP\Twitch Streams\Spotify\NowPlaying.txt";
+    // Override with the action argument named below; the default sits next
+    // to Streamer.bot so no machine-specific path lives in this file.
+    private const string ObsPathArgument = "obsNowPlayingPath";
+    private static readonly string DefaultObsNowPlayingPath = Path.Combine(
+        AppDomain.CurrentDomain.BaseDirectory, "GrandpaSpotify", "NowPlaying.txt");
 
     // The poll timer and CurrentSong() run on the same instance from
     // different threads. Serializing refreshes stops both spending the same
@@ -33,6 +37,7 @@ public class CPHInline
     private Timer _pollTimer;
     private bool _isFirstPoll;
     private HttpClient _http;
+    private string _obsNowPlayingPath = DefaultObsNowPlayingPath;
     private string _lastObsText;
     private string _lastObsErrorLogged;
     private string _accessToken;
@@ -100,11 +105,17 @@ public class CPHInline
                 return true;
             }
 
+            string configuredPath;
+            if (CPH.TryGetArg(ObsPathArgument, out configuredPath) && !string.IsNullOrWhiteSpace(configuredPath))
+            {
+                _obsNowPlayingPath = configuredPath.Trim();
+            }
+
             _isFirstPoll = true;
             _pollTimer = new Timer(PollOnce, null, 0, Timeout.Infinite);
         }
 
-        CPH.LogInfo("[Spotify] Poller started.");
+        CPH.LogInfo("[Spotify] Poller started. OBS file: " + _obsNowPlayingPath);
         return true;
     }
 
@@ -179,20 +190,20 @@ public class CPHInline
 
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(ObsNowPlayingPath));
+            Directory.CreateDirectory(Path.GetDirectoryName(_obsNowPlayingPath));
 
             // Write to a temp file and swap it in, so OBS never reads a
             // half-written line mid-update.
-            string tempPath = ObsNowPlayingPath + ".tmp";
+            string tempPath = _obsNowPlayingPath + ".tmp";
             File.WriteAllText(tempPath, text, new UTF8Encoding(false));
 
-            if (File.Exists(ObsNowPlayingPath))
+            if (File.Exists(_obsNowPlayingPath))
             {
-                File.Replace(tempPath, ObsNowPlayingPath, null);
+                File.Replace(tempPath, _obsNowPlayingPath, null);
             }
             else
             {
-                File.Move(tempPath, ObsNowPlayingPath);
+                File.Move(tempPath, _obsNowPlayingPath);
             }
 
             _lastObsText = text;

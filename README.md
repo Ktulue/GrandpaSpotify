@@ -99,14 +99,14 @@ poll; no restart is needed.
 
 ### 4. Show it in OBS (optional)
 
-The poller writes the current track to:
+By default the poller writes the current track to
+`GrandpaSpotify\NowPlaying.txt` inside the Streamer.bot folder. To put it
+elsewhere, add a Set Argument sub-action to `_SpotifyNowPlaying_`, *before* the
+C# step, setting `obsNowPlayingPath` to the full file path. The path in use is
+logged on startup in the `Poller started.` line.
 
-```
-F:\W10_DESKTOP\Twitch Streams\Spotify\NowPlaying.txt
-```
-
-Change `ObsNowPlayingPath` in `src/SpotifyNowPlaying.cs` to put it elsewhere. In
-OBS, add a **Text (GDI+)** source, tick **Read from file**, and select that file.
+In OBS, add a **Text (GDI+)** source, tick **Read from file**, and select that
+file.
 
 The file is written only when the track changes, swapped in whole so OBS never
 reads a half-written line, and blanked when nothing is playing or the poller
@@ -153,7 +153,7 @@ Streamer.bot log (`logs/log_YYYYMMDD.log` in the Streamer.bot folder) on that.
 | `Refresh failed (400) ... invalid_client` | Client ID/Secret do not match, or belong to a different Spotify app. |
 | `Token exchange failed` during setup | Usually a redirect URI mismatch; check the trailing slash. |
 | `Could not bind http://127.0.0.1:8975/callback/` | Something else holds port 8975. |
-| `Could not write OBS file` | The folder in `ObsNowPlayingPath` is not writable. |
+| `Could not write OBS file` | The folder for the OBS file is not writable; check the path in the `Poller started.` line. |
 
 ---
 
