@@ -182,7 +182,8 @@ public class CPHInline
         TokenResponse token = JsonConvert.DeserializeObject<TokenResponse>(content);
         if (token == null || string.IsNullOrEmpty(token.refresh_token))
         {
-            CPH.LogError("[Spotify Setup] Token response contained no refresh_token: " + content);
+            // The body is not logged: it can hold a live access token.
+            CPH.LogError("[Spotify Setup] Token response contained no refresh_token.");
             return false;
         }
 

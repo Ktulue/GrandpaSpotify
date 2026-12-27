@@ -20,8 +20,14 @@ public class CPHInline
     // restarts and websocket drops without the poller knowing about OBS.
     private const string ObsNowPlayingPath = @"F:\W10_DESKTOP\Twitch Streams\Spotify\NowPlaying.txt";
 
+    // Execute() and CurrentSong() run on the same instance from different
+    // threads. Serializing refreshes stops both spending the same refresh
+    // token at once, which could persist a stale one if Spotify rotates it.
+    private readonly object _tokenLock = new object();
+
     private HttpClient _http;
     private string _lastObsText;
+    private string _lastObsErrorLogged;
     private string _accessToken;
     private DateTime _tokenExpiresUtc;
     private string _lastTrackUri;
@@ -145,15 +151,29 @@ public class CPHInline
             }
 
             _lastObsText = text;
+            _lastObsErrorLogged = null;
         }
         catch (IOException ex)
         {
-            LogOnce("[Spotify] Could not write OBS file: " + ex.Message);
+            LogObsErrorOnce("[Spotify] Could not write OBS file: " + ex.Message);
         }
         catch (UnauthorizedAccessException ex)
         {
-            LogOnce("[Spotify] No permission to write OBS file: " + ex.Message);
+            LogObsErrorOnce("[Spotify] No permission to write OBS file: " + ex.Message);
         }
+    }
+
+    // Separate from LogOnce: every successful Spotify fetch resets that one,
+    // which would let a persistent file error repeat on every poll.
+    private void LogObsErrorOnce(string message)
+    {
+        if (message == _lastObsErrorLogged)
+        {
+            return;
+        }
+
+        _lastObsErrorLogged = message;
+        CPH.LogWarn(message);
     }
 
     public bool CurrentSong()
@@ -285,15 +305,26 @@ public class CPHInline
 
     private bool EnsureValidToken()
     {
-        if (!string.IsNullOrEmpty(_accessToken) && DateTime.UtcNow < _tokenExpiresUtc.AddSeconds(-60))
+        lock (_tokenLock)
         {
-            return true;
-        }
+            if (!string.IsNullOrEmpty(_accessToken) && DateTime.UtcNow < _tokenExpiresUtc.AddSeconds(-60))
+            {
+                return true;
+            }
 
-        return RefreshAccessToken();
+            return RefreshAccessToken();
+        }
     }
 
     private bool RefreshAccessToken()
+    {
+        lock (_tokenLock)
+        {
+            return RefreshAccessTokenLocked();
+        }
+    }
+
+    private bool RefreshAccessTokenLocked()
     {
         string refreshToken = CPH.GetGlobalVar<string>("gsRefreshToken", true);
         string clientId = CPH.GetGlobalVar<string>("gsClientId", true);
@@ -341,7 +372,9 @@ public class CPHInline
             CPH.LogInfo("[Spotify] Refresh token rotated and stored.");
         }
 
-        _lastErrorLogged = null;
+        // _lastErrorLogged is deliberately not reset here. A refresh can
+        // succeed while the next request still returns 401, and resetting
+        // would re-log that warning on every poll.
         return !string.IsNullOrEmpty(_accessToken);
     }
 
