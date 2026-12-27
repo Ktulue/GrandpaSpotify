@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -14,7 +15,13 @@ public class CPHInline
     private const int MinPollMs = 3000;
     private const int MaxPollMs = 5000;
 
+    // Read by an OBS Text (GDI+) source with "Read from file" enabled.
+    // A file rather than the OBS websocket so the display survives OBS
+    // restarts and websocket drops without the poller knowing about OBS.
+    private const string ObsNowPlayingPath = @"F:\W10_DESKTOP\Twitch Streams\Spotify\NowPlaying.txt";
+
     private HttpClient _http;
+    private string _lastObsText;
     private string _accessToken;
     private DateTime _tokenExpiresUtc;
     private string _lastTrackUri;
@@ -33,6 +40,7 @@ public class CPHInline
         _tokenExpiresUtc = DateTime.MinValue;
         _lastTrackUri = null;
         _lastErrorLogged = null;
+        _lastObsText = null;
         _running = true;
 
         // Diagnostic read only -- deliberately not stored in a field, so the
@@ -68,6 +76,7 @@ public class CPHInline
                 if (now != null && now.HasTrack)
                 {
                     CPH.SetGlobalVar("gsCurrentSong", now.Display, false);
+                    WriteObsText(now.Display);
 
                     if (now.Uri != _lastTrackUri)
                     {
@@ -89,6 +98,7 @@ public class CPHInline
                 else if (now != null)
                 {
                     CPH.SetGlobalVar("gsCurrentSong", "", false);
+                    WriteObsText("");
                     _lastTrackUri = null;
                     firstPoll = false;
                 }
@@ -102,8 +112,48 @@ public class CPHInline
             CPH.Wait(sleepMs);
         }
 
+        // A stopped poller can no longer keep the overlay honest, so blank it
+        // rather than leave a finished track on screen.
+        WriteObsText("");
         CPH.LogInfo("[Spotify] Poller stopped.");
         return true;
+    }
+
+    private void WriteObsText(string text)
+    {
+        if (text == _lastObsText)
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(ObsNowPlayingPath));
+
+            // Write to a temp file and swap it in, so OBS never reads a
+            // half-written line mid-update.
+            string tempPath = ObsNowPlayingPath + ".tmp";
+            File.WriteAllText(tempPath, text, new UTF8Encoding(false));
+
+            if (File.Exists(ObsNowPlayingPath))
+            {
+                File.Replace(tempPath, ObsNowPlayingPath, null);
+            }
+            else
+            {
+                File.Move(tempPath, ObsNowPlayingPath);
+            }
+
+            _lastObsText = text;
+        }
+        catch (IOException ex)
+        {
+            LogOnce("[Spotify] Could not write OBS file: " + ex.Message);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            LogOnce("[Spotify] No permission to write OBS file: " + ex.Message);
+        }
     }
 
     public bool CurrentSong()
