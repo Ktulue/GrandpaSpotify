@@ -31,7 +31,8 @@ obj/
 
 # --- Streamer.bot local artifacts -------------------------------------------
 *.sb.bak
-logs/
+# Copied Streamer.bot log files, but NOT logs/*.md session records.
+logs/*.log
 
 # --- Scratch -----------------------------------------------------------------
 tmp/
